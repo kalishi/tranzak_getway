@@ -29,12 +29,13 @@ class TestWebhooks(unittest.TestCase):
         self.assertFalse(verify_webhook_signature("", self.valid_signature, self.webhook_secret))
 
     def test_verify_return_url_valid_full_query_signature(self):
-        params = {
-            "reference": "ORDER-123",
-            "status": "success",
-            "transaction_id": "txn_123",
-        }
-        signed_query = urlencode(sorted(params.items()), doseq=True)
+        # Tranzak signs the query string in its original parameter order, not sorted.
+        ordered_params = [
+            ("transaction_id", "txn_123"),
+            ("status", "success"),
+            ("reference", "ORDER-123"),
+        ]
+        signed_query = urlencode(ordered_params, doseq=True)
         valid_return_sig = hmac.new(
             self.webhook_secret.encode("utf-8"),
             signed_query.encode("utf-8"),

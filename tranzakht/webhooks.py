@@ -52,7 +52,8 @@ def verify_return_url(query_string: Union[str, bytes], webhook_secret: str) -> b
         return False
 
     normalized_signature = _normalize_signature(signature)
-    signed_query = urlencode(sorted(params.items()), doseq=True)
+    # Tranzak signs the query string in its original parameter order, not sorted.
+    signed_query = urlencode(params, doseq=True)
     computed = hmac.new(
         webhook_secret.encode("utf-8"),
         signed_query.encode("utf-8"),
