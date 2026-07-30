@@ -1,10 +1,17 @@
 # TranzakHT
 
-A small Python SDK for interacting with the Tranzak Payment Gateway API.
+A small Python SDK for interacting with the Tranzak Payment Gateway API — a
+plain interface over the API, meant to be reused as-is in any Python project
+that needs to accept payments through Tranzak. It intentionally carries no
+project-specific business logic.
 
 ## Features
 
-- Create, list, retrieve, and verify payments.
+- Create, list, retrieve, and verify payments — `moncash` (redirects to
+  MonCash) and `lakaypay_card` (Tranzak-hosted card checkout, single payment
+  or recurring subscription billing).
+- Recurring subscriptions: create via a first `lakaypay_card` payment, then
+  retrieve, list, or cancel them.
 - Framework-agnostic webhook and return URL HMAC verification.
 - Custom exceptions for authentication, validation, rate limit, not found, server, and network errors.
 - Local validation for common request mistakes before sending API calls.
@@ -58,7 +65,40 @@ print(payment["payment_url"])
 ```python
 txn = client.get_payment("TXN_66234ABC7F891")
 txn_by_ref = client.get_payment_by_reference("ORDER_12345")
-payments = client.list_payments(status="completed", limit=20)
+payments = client.list_payments(status="completed", payment_method="lakaypay_card", per_page=20)
+```
+
+Note: the response of `create_payment` is **not** wrapped in a `data` key
+(fields are at the root of the dict) — every other endpoint (`get_payment`,
+`get_payment_by_reference`, `verify_payment`, `list_payments`,
+`get_subscription`, `list_subscriptions`, `cancel_subscription`) returns
+`{"success": True, "data": {...}}`.
+
+## Card Payments and Recurring Subscriptions (`lakaypay_card`)
+
+```python
+payment = client.create_payment(
+    amount=1000,
+    currency="HTG",
+    payment_method="lakaypay_card",
+    customer_name="Jean Dupont",
+    reference="PLAN-PRO-42",
+    recurring=True,               # only supported for lakaypay_card
+    recurring_interval="monthly", # daily | weekly | monthly | yearly
+    recurring_interval_count=1,   # e.g. 2 + monthly = every 2 months
+)
+```
+
+There is no endpoint to create a subscription directly — it is always born
+from a first successful recurring-flagged `lakaypay_card` payment. Its
+`subscription_id` (format `SUB_...`) is delivered in `metadata.subscription_id`
+of the `payment.success` webhook for that first payment. Store it then — it's
+your only way to retrieve it later.
+
+```python
+subscription = client.get_subscription("SUB_9C94F7654300A211")
+active_subscriptions = client.list_subscriptions(status="active")
+client.cancel_subscription("SUB_9C94F7654300A211")  # idempotent
 ```
 
 ## Verify Webhooks

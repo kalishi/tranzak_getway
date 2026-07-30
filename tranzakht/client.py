@@ -1,3 +1,5 @@
+from decimal import Decimal
+from numbers import Real
 from typing import Any, Dict, Optional
 from urllib.parse import quote
 
@@ -15,8 +17,12 @@ from .exceptions import (
 
 BASE_URL = "https://tranzak.mykaypa.com/api/gateway/v1"
 SUPPORTED_CURRENCIES = {"HTG", "USD"}
-SUPPORTED_PAYMENT_METHODS = {"moncash", "card", "bank_transfer"}
+# "moncash" redirects to MonCash's own domain; "lakaypay_card" is a Tranzak-hosted
+# card checkout page (single payment or recurring subscription billing).
+SUPPORTED_PAYMENT_METHODS = {"moncash", "lakaypay_card"}
 SUPPORTED_PAYMENT_STATUSES = {"pending", "processing", "completed", "failed"}
+SUPPORTED_RECURRING_INTERVALS = {"daily", "weekly", "monthly", "yearly"}
+SUPPORTED_SUBSCRIPTION_STATUSES = {"active", "past_due", "cancelled"}
 
 
 class TranzakClient:
@@ -43,7 +49,7 @@ class TranzakClient:
         self.session = requests.Session()
         self.session.headers.update(
             {
-                "X-API-Key": self.api_key,
+                "X-Api-Key": self.api_key,
                 "Content-Type": "application/json",
                 "Accept": "application/json",
             }
@@ -95,17 +101,34 @@ class TranzakClient:
 
         raise TranzakError(message, response=data, status_code=status)
 
-    def _validate_create_payment(self, amount: int, currency: str, payment_method: str) -> None:
+    def _validate_create_payment(
+        self,
+        amount: Any,
+        currency: str,
+        payment_method: str,
+        recurring: Optional[bool],
+        recurring_interval: Optional[str],
+    ) -> None:
         errors: Dict[str, Any] = {}
 
-        if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
-            errors["amount"] = ["Amount must be a positive integer in cents/centimes."]
+        # The API expects the amount in the currency's real unit (e.g. 250 or
+        # 250.50 HTG), never in cents/centimes, minimum 1.
+        if isinstance(amount, bool) or not isinstance(amount, (int, float, Decimal, Real)) or amount < 1:
+            errors["amount"] = ["Amount must be a positive number (real currency unit, not cents), minimum 1."]
         if currency not in SUPPORTED_CURRENCIES:
             errors["currency"] = [f"Currency must be one of: {', '.join(sorted(SUPPORTED_CURRENCIES))}."]
         if payment_method not in SUPPORTED_PAYMENT_METHODS:
             errors["payment_method"] = [
                 f"Payment method must be one of: {', '.join(sorted(SUPPORTED_PAYMENT_METHODS))}."
             ]
+        if recurring:
+            if payment_method != "lakaypay_card":
+                errors["recurring"] = ["Recurring billing is only available for payment_method='lakaypay_card'."]
+            if recurring_interval not in SUPPORTED_RECURRING_INTERVALS:
+                errors["recurring_interval"] = [
+                    f"recurring_interval is required and must be one of: "
+                    f"{', '.join(sorted(SUPPORTED_RECURRING_INTERVALS))}."
+                ]
 
         if errors:
             raise ValidationError("Invalid payment request.", errors=errors)
@@ -120,7 +143,7 @@ class TranzakClient:
 
     def create_payment(
         self,
-        amount: int,
+        amount: Any,
         currency: str,
         payment_method: str,
         customer_name: Optional[str] = None,
@@ -129,11 +152,26 @@ class TranzakClient:
         description: Optional[str] = None,
         reference: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        recurring: Optional[bool] = None,
+        recurring_interval: Optional[str] = None,
+        recurring_interval_count: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         Create a payment transaction.
+
+        Set `recurring=True` (with `recurring_interval`) to also create a
+        recurring subscription from this payment — only supported for
+        `payment_method="lakaypay_card"`. The customer sees an explicit consent
+        checkbox for recurring billing on the hosted checkout page; there is no
+        separate "create subscription" endpoint — a subscription is always born
+        from a first successful recurring-flagged payment. Its `subscription_id`
+        is returned in `metadata.subscription_id` of the `payment.success`
+        webhook for that first payment (see `get_subscription`).
+
+        Note: unlike every other endpoint of this API, the response here is
+        NOT wrapped in a `data` key — fields are at the root of the returned dict.
         """
-        self._validate_create_payment(amount, currency, payment_method)
+        self._validate_create_payment(amount, currency, payment_method, recurring, recurring_interval)
 
         payload: Dict[str, Any] = {
             "amount": amount,
@@ -153,34 +191,48 @@ class TranzakClient:
             payload["reference"] = reference
         if metadata is not None:
             payload["metadata"] = metadata
+        if recurring:
+            payload["recurring"] = True
+            payload["recurring_interval"] = recurring_interval
+            payload["recurring_interval_count"] = recurring_interval_count or 1
 
         return self._request("POST", "/payments", json=payload)
 
     def list_payments(
         self,
         status: Optional[str] = None,
-        customer_email: Optional[str] = None,
-        reference: Optional[str] = None,
-        limit: int = 20,
+        payment_method: Optional[str] = None,
+        from_date: Optional[str] = None,
+        to_date: Optional[str] = None,
+        per_page: int = 20,
     ) -> Dict[str, Any]:
         """
         Retrieve a paginated list of payments.
+
+        `from_date`/`to_date` are `YYYY-MM-DD` strings, filtered on `created_at`.
+        `per_page` is capped at 100 by the API.
         """
         errors: Dict[str, Any] = {}
-        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
-            errors["limit"] = ["Limit must be an integer between 1 and 100."]
+        if isinstance(per_page, bool) or not isinstance(per_page, int) or not 1 <= per_page <= 100:
+            errors["per_page"] = ["per_page must be an integer between 1 and 100."]
         if status is not None and status not in SUPPORTED_PAYMENT_STATUSES:
             errors["status"] = [f"Status must be one of: {', '.join(sorted(SUPPORTED_PAYMENT_STATUSES))}."]
+        if payment_method is not None and payment_method not in SUPPORTED_PAYMENT_METHODS:
+            errors["payment_method"] = [
+                f"Payment method must be one of: {', '.join(sorted(SUPPORTED_PAYMENT_METHODS))}."
+            ]
         if errors:
             raise ValidationError("Invalid payment list request.", errors=errors)
 
-        params: Dict[str, Any] = {"limit": limit}
+        params: Dict[str, Any] = {"per_page": per_page}
         if status:
             params["status"] = status
-        if customer_email:
-            params["customer_email"] = customer_email
-        if reference:
-            params["reference"] = reference
+        if payment_method:
+            params["payment_method"] = payment_method
+        if from_date:
+            params["from_date"] = from_date
+        if to_date:
+            params["to_date"] = to_date
 
         return self._request("GET", "/payments", params=params)
 
@@ -200,7 +252,51 @@ class TranzakClient:
 
     def verify_payment(self, transaction_id: str) -> Dict[str, Any]:
         """
-        Force real-time verification of a payment status with the provider.
+        Force real-time verification of a payment status with the provider
+        (e.g. re-asks MonCash), rather than just reading the last known stored
+        status like `get_payment` does. Useful for reconciliation or when you
+        suspect a webhook was missed.
         """
         encoded_transaction_id = self._quote_path_value(transaction_id, "transaction_id")
         return self._request("POST", f"/payments/{encoded_transaction_id}/verify")
+
+    def get_subscription(self, subscription_id: str) -> Dict[str, Any]:
+        """
+        Retrieve a recurring subscription (`SUB_...` id) created from a first
+        `lakaypay_card` payment with `recurring=True`.
+        """
+        encoded_subscription_id = self._quote_path_value(subscription_id, "subscription_id")
+        return self._request("GET", f"/subscriptions/{encoded_subscription_id}")
+
+    def list_subscriptions(
+        self,
+        status: Optional[str] = None,
+        per_page: int = 20,
+    ) -> Dict[str, Any]:
+        """
+        Retrieve a paginated list of subscriptions. Same shape as `list_payments`.
+        """
+        errors: Dict[str, Any] = {}
+        if isinstance(per_page, bool) or not isinstance(per_page, int) or not 1 <= per_page <= 100:
+            errors["per_page"] = ["per_page must be an integer between 1 and 100."]
+        if status is not None and status not in SUPPORTED_SUBSCRIPTION_STATUSES:
+            errors["status"] = [
+                f"Status must be one of: {', '.join(sorted(SUPPORTED_SUBSCRIPTION_STATUSES))}."
+            ]
+        if errors:
+            raise ValidationError("Invalid subscription list request.", errors=errors)
+
+        params: Dict[str, Any] = {"per_page": per_page}
+        if status:
+            params["status"] = status
+
+        return self._request("GET", "/subscriptions", params=params)
+
+    def cancel_subscription(self, subscription_id: str) -> Dict[str, Any]:
+        """
+        Cancel a recurring subscription — stops future charges immediately.
+        Idempotent: calling this on an already-cancelled subscription returns
+        the same payload (HTTP 200) instead of raising.
+        """
+        encoded_subscription_id = self._quote_path_value(subscription_id, "subscription_id")
+        return self._request("POST", f"/subscriptions/{encoded_subscription_id}/cancel")

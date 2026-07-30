@@ -1,4 +1,5 @@
 import unittest
+from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 import requests
@@ -85,6 +86,91 @@ class TestTranzakClient(unittest.TestCase):
         self.assertIn("payment_method", context.exception.errors)
 
     @patch("requests.Session.request")
+    def test_create_payment_accepts_lakaypay_card(self, mock_request):
+        mock_request.return_value = self._mock_response(
+            201,
+            {
+                "success": True,
+                "transaction_id": "txn_456",
+                "payment_url": "https://tranzak.mykaypa.com/checkout/card/abc",
+                "checkout_token": "abc",
+            },
+        )
+
+        response = self.client.create_payment(
+            amount=250,
+            currency="HTG",
+            payment_method="lakaypay_card",
+            customer_name="Jean Dupont",
+        )
+
+        self.assertTrue(response["success"])
+        args, kwargs = mock_request.call_args
+        self.assertEqual(kwargs["json"]["payment_method"], "lakaypay_card")
+
+    @patch("requests.Session.request")
+    def test_create_payment_accepts_decimal_amount(self, mock_request):
+        # The API expects the real currency unit (not cents) — decimals like
+        # 132.50 HTG must be accepted, not just whole integers.
+        mock_request.return_value = self._mock_response(
+            201, {"success": True, "transaction_id": "txn_789", "payment_url": "https://example.com/pay"}
+        )
+
+        self.client.create_payment(amount=Decimal("132.50"), currency="HTG", payment_method="moncash")
+
+        args, kwargs = mock_request.call_args
+        self.assertEqual(kwargs["json"]["amount"], Decimal("132.50"))
+
+    def test_create_payment_rejects_amount_below_minimum(self):
+        with self.assertRaises(ValidationError) as context:
+            self.client.create_payment(amount=0.5, currency="HTG", payment_method="moncash")
+
+        self.assertIn("amount", context.exception.errors)
+
+    @patch("requests.Session.request")
+    def test_create_payment_recurring_lakaypay_card(self, mock_request):
+        mock_request.return_value = self._mock_response(
+            201, {"success": True, "transaction_id": "txn_sub_1", "payment_url": "https://example.com/pay"}
+        )
+
+        self.client.create_payment(
+            amount=1000,
+            currency="HTG",
+            payment_method="lakaypay_card",
+            recurring=True,
+            recurring_interval="monthly",
+        )
+
+        args, kwargs = mock_request.call_args
+        self.assertTrue(kwargs["json"]["recurring"])
+        self.assertEqual(kwargs["json"]["recurring_interval"], "monthly")
+        self.assertEqual(kwargs["json"]["recurring_interval_count"], 1)
+
+    def test_create_payment_recurring_rejects_non_lakaypay_card(self):
+        with self.assertRaises(ValidationError) as context:
+            self.client.create_payment(
+                amount=1000,
+                currency="HTG",
+                payment_method="moncash",
+                recurring=True,
+                recurring_interval="monthly",
+            )
+
+        self.assertIn("recurring", context.exception.errors)
+
+    def test_create_payment_recurring_requires_valid_interval(self):
+        with self.assertRaises(ValidationError) as context:
+            self.client.create_payment(
+                amount=1000,
+                currency="HTG",
+                payment_method="lakaypay_card",
+                recurring=True,
+                recurring_interval="fortnightly",
+            )
+
+        self.assertIn("recurring_interval", context.exception.errors)
+
+    @patch("requests.Session.request")
     def test_get_payment_not_found(self, mock_request):
         mock_request.return_value = self._mock_response(
             404,
@@ -132,6 +218,77 @@ class TestTranzakClient(unittest.TestCase):
             self.client.list_payments()
 
         self.assertEqual(context.exception.retry_after, 60)
+
+    @patch("requests.Session.request")
+    def test_list_payments_filters(self, mock_request):
+        mock_request.return_value = self._mock_response(200, {"success": True, "data": [], "pagination": {}})
+
+        self.client.list_payments(
+            status="completed", payment_method="lakaypay_card",
+            from_date="2026-07-01", to_date="2026-07-31", per_page=50,
+        )
+
+        args, kwargs = mock_request.call_args
+        self.assertEqual(kwargs["params"], {
+            "per_page": 50, "status": "completed", "payment_method": "lakaypay_card",
+            "from_date": "2026-07-01", "to_date": "2026-07-31",
+        })
+
+    def test_list_payments_rejects_invalid_per_page(self):
+        with self.assertRaises(ValidationError) as context:
+            self.client.list_payments(per_page=200)
+
+        self.assertIn("per_page", context.exception.errors)
+
+    @patch("requests.Session.request")
+    def test_get_subscription(self, mock_request):
+        mock_request.return_value = self._mock_response(
+            200,
+            {"success": True, "data": {"subscription_id": "SUB_123", "status": "active"}},
+        )
+
+        response = self.client.get_subscription("SUB_123")
+
+        self.assertEqual(response["data"]["status"], "active")
+        args, _ = mock_request.call_args
+        self.assertEqual(args[1], "https://tranzak.mykaypa.com/api/gateway/v1/subscriptions/SUB_123")
+
+    @patch("requests.Session.request")
+    def test_list_subscriptions(self, mock_request):
+        mock_request.return_value = self._mock_response(200, {"success": True, "data": [], "pagination": {}})
+
+        self.client.list_subscriptions(status="active")
+
+        args, kwargs = mock_request.call_args
+        self.assertEqual(args[1], "https://tranzak.mykaypa.com/api/gateway/v1/subscriptions")
+        self.assertEqual(kwargs["params"], {"per_page": 20, "status": "active"})
+
+    def test_list_subscriptions_rejects_invalid_status(self):
+        with self.assertRaises(ValidationError):
+            self.client.list_subscriptions(status="expired")
+
+    @patch("requests.Session.request")
+    def test_cancel_subscription(self, mock_request):
+        mock_request.return_value = self._mock_response(
+            200,
+            {"success": True, "data": {"subscription_id": "SUB_123", "status": "cancelled"}},
+        )
+
+        response = self.client.cancel_subscription("SUB_123")
+
+        self.assertEqual(response["data"]["status"], "cancelled")
+        args, _ = mock_request.call_args
+        self.assertEqual(args[0], "POST")
+        self.assertEqual(args[1], "https://tranzak.mykaypa.com/api/gateway/v1/subscriptions/SUB_123/cancel")
+
+    @patch("requests.Session.request")
+    def test_get_subscription_not_found(self, mock_request):
+        mock_request.return_value = self._mock_response(
+            404, {"success": False, "error": "subscription_not_found", "message": "Subscription not found"}
+        )
+
+        with self.assertRaises(NotFoundError):
+            self.client.get_subscription("SUB_UNKNOWN")
 
     @patch("requests.Session.request")
     def test_server_error(self, mock_request):
