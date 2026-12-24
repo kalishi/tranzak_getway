@@ -50,7 +50,7 @@ class TestTranzakClient(unittest.TestCase):
 
         args, kwargs = mock_request.call_args
         self.assertEqual(args[0], "POST")
-        self.assertEqual(args[1], "https://tranzak.mykaypa.com/api/gateway/v1/payments")
+        self.assertEqual(args[1], "https://api.tranzak.co/api/gateway/v1/payments")
         self.assertEqual(kwargs["json"]["amount"], 1000)
         self.assertEqual(kwargs["json"]["customer_name"], "John Doe")
         self.assertEqual(kwargs["json"]["metadata"]["order_id"], "123")
@@ -67,7 +67,7 @@ class TestTranzakClient(unittest.TestCase):
         )
 
         with self.assertRaises(AuthenticationError) as context:
-            self.client.create_payment(1000, "HTG", "moncash")
+            self.client.create_payment(1000, "HTG", "moncash", "Jean Dupont")
 
         self.assertEqual(context.exception.status_code, 401)
         self.assertIn("provided API key is not valid", context.exception.message)
@@ -81,7 +81,7 @@ class TestTranzakClient(unittest.TestCase):
 
     def test_create_payment_rejects_unsupported_payment_method(self):
         with self.assertRaises(ValidationError) as context:
-            self.client.create_payment(amount=1000, currency="HTG", payment_method="natcash")
+            self.client.create_payment(amount=1000, currency="HTG", payment_method="crypto")
 
         self.assertIn("payment_method", context.exception.errors)
 
@@ -116,10 +116,13 @@ class TestTranzakClient(unittest.TestCase):
             201, {"success": True, "transaction_id": "txn_789", "payment_url": "https://example.com/pay"}
         )
 
-        self.client.create_payment(amount=Decimal("132.50"), currency="HTG", payment_method="moncash")
+        self.client.create_payment(
+            amount=Decimal("132.50"), currency="HTG", payment_method="moncash", customer_name="Jean Dupont"
+        )
 
         args, kwargs = mock_request.call_args
-        self.assertEqual(kwargs["json"]["amount"], Decimal("132.50"))
+        # As a JSON number: json cannot encode Decimal.
+        self.assertEqual(repr(kwargs["json"]["amount"]), "132.5")
 
     def test_create_payment_rejects_amount_below_minimum(self):
         with self.assertRaises(ValidationError) as context:
@@ -137,6 +140,7 @@ class TestTranzakClient(unittest.TestCase):
             amount=1000,
             currency="HTG",
             payment_method="lakaypay_card",
+            customer_name="Jean Dupont",
             recurring=True,
             recurring_interval="monthly",
         )
@@ -191,7 +195,7 @@ class TestTranzakClient(unittest.TestCase):
         self.client.get_payment("txn/123?x=1")
 
         args, _ = mock_request.call_args
-        self.assertEqual(args[1], "https://tranzak.mykaypa.com/api/gateway/v1/payments/txn%2F123%3Fx%3D1")
+        self.assertEqual(args[1], "https://api.tranzak.co/api/gateway/v1/payments/txn%2F123%3Fx%3D1")
 
     @patch("requests.Session.request")
     def test_get_payment_by_reference_url_encodes_reference(self, mock_request):
@@ -200,7 +204,7 @@ class TestTranzakClient(unittest.TestCase):
         self.client.get_payment_by_reference("ORDER/123")
 
         args, _ = mock_request.call_args
-        self.assertEqual(args[1], "https://tranzak.mykaypa.com/api/gateway/v1/payments/reference/ORDER%2F123")
+        self.assertEqual(args[1], "https://api.tranzak.co/api/gateway/v1/payments/reference/ORDER%2F123")
 
     @patch("requests.Session.request")
     def test_list_payments_rate_limit(self, mock_request):
@@ -251,7 +255,7 @@ class TestTranzakClient(unittest.TestCase):
 
         self.assertEqual(response["data"]["status"], "active")
         args, _ = mock_request.call_args
-        self.assertEqual(args[1], "https://tranzak.mykaypa.com/api/gateway/v1/subscriptions/SUB_123")
+        self.assertEqual(args[1], "https://api.tranzak.co/api/gateway/v1/subscriptions/SUB_123")
 
     @patch("requests.Session.request")
     def test_list_subscriptions(self, mock_request):
@@ -260,7 +264,7 @@ class TestTranzakClient(unittest.TestCase):
         self.client.list_subscriptions(status="active")
 
         args, kwargs = mock_request.call_args
-        self.assertEqual(args[1], "https://tranzak.mykaypa.com/api/gateway/v1/subscriptions")
+        self.assertEqual(args[1], "https://api.tranzak.co/api/gateway/v1/subscriptions")
         self.assertEqual(kwargs["params"], {"per_page": 20, "status": "active"})
 
     def test_list_subscriptions_rejects_invalid_status(self):
@@ -279,7 +283,7 @@ class TestTranzakClient(unittest.TestCase):
         self.assertEqual(response["data"]["status"], "cancelled")
         args, _ = mock_request.call_args
         self.assertEqual(args[0], "POST")
-        self.assertEqual(args[1], "https://tranzak.mykaypa.com/api/gateway/v1/subscriptions/SUB_123/cancel")
+        self.assertEqual(args[1], "https://api.tranzak.co/api/gateway/v1/subscriptions/SUB_123/cancel")
 
     @patch("requests.Session.request")
     def test_get_subscription_not_found(self, mock_request):
@@ -295,7 +299,7 @@ class TestTranzakClient(unittest.TestCase):
         mock_request.return_value = self._mock_response(500, {"message": "Internal Server Error"})
 
         with self.assertRaises(ServerError):
-            self.client.create_payment(1000, "HTG", "moncash")
+            self.client.create_payment(1000, "HTG", "moncash", "Jean Dupont")
 
     @patch("requests.Session.request")
     def test_network_error(self, mock_request):

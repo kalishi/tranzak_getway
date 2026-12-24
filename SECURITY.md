@@ -6,6 +6,16 @@ Do not commit API keys, webhook secrets, dashboard exports, `.env` files, or loc
 
 If a key or webhook secret is committed or shared accidentally, rotate it in the Tranzak dashboard immediately and update the local environment variable.
 
+## Using this package safely
+
+- Call it from your server only. Never ship an API key to a browser or a mobile app.
+- A redirect or a `status=success` parameter is not proof of payment. Fulfil an order
+  after a verified webhook AND `get_payment()`, checking amount, currency and reference.
+- Process each webhook event once: signatures have no expiry, so a captured event can be replayed.
+- Use separate websites, keys and webhook secrets for tests and production.
+- Send an idempotency key whenever a method accepts one.
+- `TranzakError.response` can contain customer data: do not log it as is.
+
 ## Supported Versions
 
 This project is pre-1.0. Security fixes should be applied to the latest `main` branch.

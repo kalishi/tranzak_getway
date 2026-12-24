@@ -1,80 +1,139 @@
 import hashlib
 import hmac
-from typing import Dict, List, Union
-from urllib.parse import parse_qs, urlencode
+import json
+import re
+from decimal import Decimal, InvalidOperation
+from typing import Any, Dict, Optional, Union
+from urllib.parse import parse_qsl
+
+from .exceptions import SignatureVerificationError
+
+_HEX_SHA256 = re.compile(r"[0-9a-fA-F]{64}")
+_SIGNATURE_MARKER = b"&signature="
 
 
-def _to_bytes(value: Union[str, bytes]) -> bytes:
-    if isinstance(value, bytes):
-        return value
-    return value.encode("utf-8")
+def _to_bytes(value: Any) -> Optional[bytes]:
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value)
+    if isinstance(value, str):
+        return value.encode("utf-8", "surrogatepass")
+    return None
 
 
-def _normalize_signature(signature: str) -> str:
-    return signature.removeprefix("sha256=").strip()
+def _signature_matches(message: bytes, signature: Any, secret: Any) -> bool:
+    """Constant-time check that answers False, and never raises, on hostile input."""
+    key = _to_bytes(secret)
+    if isinstance(signature, bytes):
+        signature = signature.decode("latin-1")
+    if not key or not isinstance(signature, str):
+        return False
+    received = signature.strip()
+    if received.startswith("sha256="):
+        received = received[len("sha256="):]
+    if not _HEX_SHA256.fullmatch(received):
+        return False
+    expected = hmac.new(key, message, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, received.lower())
 
 
-def verify_webhook_signature(payload: Union[str, bytes], signature: str, webhook_secret: str) -> bool:
+def verify_webhook_signature(
+    payload: Union[str, bytes], signature: Optional[str], webhook_secret: str
+) -> bool:
     """
     Verify the HMAC-SHA256 signature of a webhook notification.
 
     Pass the exact raw request body. In Flask, prefer request.get_data() over parsed JSON.
+    Prefer `construct_event`, which also checks that the body really is an event.
     """
-    if not payload or not signature or not webhook_secret:
-        return False
+    body = _to_bytes(payload)
+    return bool(body) and _signature_matches(body or b"", signature, webhook_secret)
 
-    computed = hmac.new(
-        webhook_secret.encode("utf-8"),
-        _to_bytes(payload),
-        hashlib.sha256,
-    ).hexdigest()
 
-    return hmac.compare_digest(computed, _normalize_signature(signature))
+def construct_event(
+    payload: Union[str, bytes], signature: Optional[str], webhook_secret: str
+) -> Dict[str, Any]:
+    """
+    Verify a webhook and return its event (`event`, `timestamp`, `data`...).
+
+    Raises SignatureVerificationError if it is not authentic: answer HTTP 403.
+
+    Tranzak signs return URLs with the same secret, and customers see those
+    signatures. A signed query string is therefore refused here, as it is not an event.
+    The same event can be delivered several times: process it once.
+    """
+    if not verify_webhook_signature(payload, signature, webhook_secret):
+        raise SignatureVerificationError("Invalid webhook signature.")
+    try:
+        event = json.loads(_to_bytes(payload) or b"")
+    except ValueError as exc:
+        raise SignatureVerificationError("The webhook body is not a JSON event.") from exc
+    if (
+        not isinstance(event, dict)
+        or not isinstance(event.get("event"), str)
+        or not isinstance(event.get("data"), dict)
+    ):
+        raise SignatureVerificationError("The webhook body is not a Tranzak event.")
+    return event
+
+
+def _signed_part(query_string: Any, webhook_secret: Any) -> Optional[bytes]:
+    query = _to_bytes(query_string)
+    if not query:
+        return None
+    if query.startswith(b"?"):
+        query = query[1:]
+    signed, marker, received = query.rpartition(_SIGNATURE_MARKER)
+    if not marker or not signed or not _signature_matches(signed, received, webhook_secret):
+        return None
+    return signed
 
 
 def verify_return_url(query_string: Union[str, bytes], webhook_secret: str) -> bool:
     """
     Verify the HMAC-SHA256 signature from a Tranzak return URL.
 
-    The preferred format signs the query string after removing the signature parameter.
-    For compatibility, the older transaction_id:status format is accepted only when
-    no additional parameters are present.
+    Pass the RAW query string, exactly as received: Tranzak signs those bytes, so
+    a query string rebuilt from parsed parameters may not match. `signature` must
+    be the last parameter.
+
+    A valid signature only proves that the URL comes from Tranzak. It is not a
+    proof of payment: call `get_payment()` before fulfilling anything.
     """
-    if not query_string or not webhook_secret:
+    return _signed_part(query_string, webhook_secret) is not None
+
+
+def parse_return_url(query_string: Union[str, bytes], webhook_secret: str) -> Dict[str, str]:
+    """
+    Verify a return URL and return its signed parameters.
+
+    Raises SignatureVerificationError if it is not authentic. `status="failed"` may
+    only mean "not confirmed yet": always read the payment with `get_payment()`.
+    """
+    signed = _signed_part(query_string, webhook_secret)
+    if signed is None:
+        raise SignatureVerificationError("Invalid return URL signature.")
+    return dict(parse_qsl(signed.decode("utf-8", "replace"), keep_blank_values=True))
+
+
+def is_payment_confirmed(
+    payment: Dict[str, Any], *, amount: Any, currency: str, reference: Optional[str] = None
+) -> bool:
+    """
+    True only if the payment is completed AND is the one you expect.
+
+    `payment` is the result of `get_payment()`, or the `data` of a verified event.
+    `amount` and `currency` are what Tranzak said it would charge when you created
+    the payment: a USD price paid with MonCash or NatCash is charged in HTG.
+    """
+    data = payment.get("data", payment) if isinstance(payment, dict) else None
+    if not isinstance(data, dict) or data.get("status") != "completed":
         return False
-
-    if isinstance(query_string, bytes):
-        query_string = query_string.decode("utf-8")
-
-    params: Dict[str, List[str]] = parse_qs(query_string, keep_blank_values=True)
-    signature = params.pop("signature", [""])[0]
-    if not signature:
+    try:
+        same_amount = Decimal(str(data.get("amount"))) == Decimal(str(amount))
+    except InvalidOperation:
         return False
-
-    normalized_signature = _normalize_signature(signature)
-    # Tranzak signs the query string in its original parameter order, not sorted.
-    signed_query = urlencode(params, doseq=True)
-    computed = hmac.new(
-        webhook_secret.encode("utf-8"),
-        signed_query.encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()
-    if hmac.compare_digest(computed, normalized_signature):
-        return True
-
-    legacy_keys = {"transaction_id", "status"}
-    if set(params) != legacy_keys:
-        return False
-
-    transaction_id = params.get("transaction_id", [""])[0]
-    status = params.get("status", [""])[0]
-    if not transaction_id or not status:
-        return False
-
-    legacy_data = f"{transaction_id}:{status}"
-    legacy_computed = hmac.new(
-        webhook_secret.encode("utf-8"),
-        legacy_data.encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()
-    return hmac.compare_digest(legacy_computed, normalized_signature)
+    return (
+        same_amount
+        and data.get("currency") == currency
+        and (reference is None or data.get("reference") == reference)
+    )

@@ -1,73 +1,110 @@
-from typing import Dict, Any, Optional
+from typing import Any, Dict, Optional
+
 
 class TranzakError(Exception):
     """
     Base exception class for all Tranzak related errors.
 
     Attributes:
-        message (str): The error message.
-        response (Optional[Dict[str, Any]]): The raw JSON response from the API, if available.
-        status_code (Optional[int]): The HTTP status code of the response.
+        message: Human-readable error message (meant for you, not for your customers).
+        response: The raw JSON response from the API, if available.
+        status_code: The HTTP status code of the response, if there was one.
+        code: The stable error code of the API (its `error` field), e.g.
+            "amount_too_low" or "idempotency_key_reused". Branch on this one.
+        retry_after: Seconds to wait before retrying, when the API gave a delay.
     """
-    def __init__(self, message: str, response: Optional[Dict[str, Any]] = None, status_code: Optional[int] = None):
+
+    def __init__(
+        self,
+        message: str,
+        response: Optional[Dict[str, Any]] = None,
+        status_code: Optional[int] = None,
+        retry_after: Optional[int] = None,
+    ):
         super().__init__(message)
         self.message = message
         self.response = response
         self.status_code = status_code
+        self.retry_after = retry_after
+
+    @property
+    def code(self) -> Optional[str]:
+        value = self.response.get("error") if isinstance(self.response, dict) else None
+        return value if isinstance(value, str) else None
 
 
 class AuthenticationError(TranzakError):
+    """Raised when the API key is invalid or missing (HTTP 401). Do not retry in a loop."""
+
+
+class PermissionDeniedError(TranzakError):
     """
-    Raised when the API key is invalid or missing (HTTP 401).
+    Raised when the key is valid but the action is not allowed (HTTP 403), e.g.
+    `payment_method_not_approved`, `events_test_only`, `split_not_enabled`.
     """
-    pass
 
 
 class ValidationError(TranzakError):
     """
-    Raised when the request data is invalid (HTTP 422).
+    Raised when the request data is invalid: refused locally, or by the API (HTTP 422).
 
     Attributes:
-        errors (Dict[str, Any]): A dictionary containing specific field errors.
+        errors: A dictionary containing specific field errors.
     """
-    def __init__(self, message: str, errors: Optional[Dict[str, Any]] = None, response: Optional[Dict[str, Any]] = None):
+
+    def __init__(
+        self,
+        message: str,
+        errors: Optional[Dict[str, Any]] = None,
+        response: Optional[Dict[str, Any]] = None,
+    ):
         super().__init__(message, response, 422)
         self.errors = errors or {}
 
-    def __str__(self):
+    def __str__(self) -> str:
         if self.errors:
             return f"{self.message} - Validation Details: {self.errors}"
         return self.message
 
 
-class RateLimitError(TranzakError):
+class ConflictError(TranzakError):
     """
-    Raised when the API rate limit is exceeded (HTTP 429).
+    Raised when the request conflicts with the current state (HTTP 409), e.g.
+    `idempotency_in_progress`, `payment_not_cancelable`, `reference_conflict`.
+    """
 
-    Attributes:
-        retry_after (Optional[int]): Time in seconds to wait before retrying, if provided.
-    """
-    def __init__(self, message: str, retry_after: Optional[int] = None, response: Optional[Dict[str, Any]] = None):
-        super().__init__(message, response, 429)
-        self.retry_after = retry_after
+
+class RateLimitError(TranzakError):
+    """Raised when the API rate limit is exceeded (HTTP 429). See `retry_after`."""
+
+    def __init__(
+        self,
+        message: str,
+        retry_after: Optional[int] = None,
+        response: Optional[Dict[str, Any]] = None,
+    ):
+        super().__init__(message, response, 429, retry_after)
 
 
 class NetworkError(TranzakError):
     """
-    Raised when the request fails before a Tranzak API response is received.
+    Raised when no Tranzak API response was received (timeout, DNS, TLS...).
+
+    The outcome of a write is then UNKNOWN: it may have reached Tranzak. Retry
+    with the same idempotency key, or look the payment up by reference first.
     """
-    pass
 
 
 class NotFoundError(TranzakError):
-    """
-    Raised when the requested resource (e.g., transaction or reference) is not found (HTTP 404).
-    """
-    pass
+    """Raised when the requested resource is not found (HTTP 404)."""
 
 
 class ServerError(TranzakError):
+    """Raised when the Tranzak API encounters an internal server error (HTTP 500+)."""
+
+
+class SignatureVerificationError(TranzakError):
     """
-    Raised when the Tranzak API encounters an internal server error (HTTP 500+).
+    Raised when a webhook or a return URL is not authentic. Answer HTTP 403 and
+    ignore its content.
     """
-    pass

@@ -1,31 +1,49 @@
 [build-system]
-requires = ["setuptools>=69", "wheel"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "tranzakht"
-version = "0.2.1"
-description = "Python SDK for the Tranzak Payment Gateway API"
+dynamic = ["version"]
+description = "Python SDK for the Tranzak payment gateway (Haiti): MonCash, NatCash, cards, QR payments, marketplaces"
 readme = "README.md"
-requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
 authors = [
     { name = "LOUIS Max Nider" }
 ]
+keywords = ["tranzak", "haiti", "moncash", "natcash", "payments", "sdk"]
 dependencies = [
-    "requests>=2.31.0"
+    # Older versions have known vulnerabilities (PYSEC-2026-1872, -1873 and -2275).
+    "requests>=2.33.0"
 ]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Topic :: Office/Business :: Financial",
     "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
 ]
+
+[project.urls]
+Documentation = "https://github.com/kalishi/tranzak_getway/blob/main/docs/guide.fr.md"
+Repository = "https://github.com/kalishi/tranzak_getway"
+Changelog = "https://github.com/kalishi/tranzak_getway/blob/main/CHANGELOG.md"
+"Tranzak API documentation" = "https://docs.tranzak.co/"
+
+[tool.setuptools.dynamic]
+version = { attr = "tranzakht._version.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["tranzakht*"]
 
-[tool.unittest]
-start-directory = "tranzakht/tests"
+[tool.setuptools.package-data]
+tranzakht = ["py.typed"]
 
+[tool.ruff]
+line-length = 120
+target-version = "py310"
