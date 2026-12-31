@@ -14,8 +14,9 @@ Args:
 
 Attributes:
     tranzak_pay: Card payments by QR code, with refunds.
-    split: Marketplaces, one payment shared between sellers.
+    split: Marketplaces, one payment shared between sellers, with refunds.
     cards: Virtual USD cards (live keys only).
+    payouts: Send gourdes to MonCash and NatCash accounts (live keys only).
 
 #### `client.close()`
 
@@ -180,7 +181,6 @@ List the refunds of a payment.
 Marketplaces: one payment shared between sellers. Use it as `client.split`.
 
 Unlike the gateway, successful responses are NOT wrapped in `data`.
-Refunds are not exposed: the API has no refund route yet (checked 2026-12-23).
 
 #### `client.split.create_connect_session(return_url, external_ref=None)`
 
@@ -217,6 +217,24 @@ whose amounts add up to `amount`. Deliver only on the
 #### `client.split.get_payment(payment_id)`
 
 Read a split payment (`spo_...`). Its success status is `paid`.
+
+#### `client.split.create_refund(payment_id, *, idempotency_key, amount=None, seller_id=None, receiver=None, reason=None)`
+
+Ask Tranzak to refund a split payment, while its shares are still pending.
+Without `amount`, refunds everything that can still be refunded (never the fee).
+
+`idempotency_key` is mandatory: after a timeout, retry with the SAME key to
+never refund twice. `seller_id` takes the money from one seller only; it is
+required for a partial refund of a payment with several sellers. `receiver`,
+the customer's mobile number, is required for NatCash. MonCash and NatCash
+amounts are whole gourdes.
+
+A live refund is not instant: wait for the `refund.succeeded`, `refund.failed`
+or `refund.canceled` webhook, or call `get_refund()`.
+
+#### `client.split.get_refund(refund_id)`
+
+Read a refund (`rfd_...`): `pending`, `succeeded`, `failed` or `canceled`.
 
 ## `client.cards`
 
@@ -322,6 +340,49 @@ CHECK FIRST that the logged-in user owns this card: the session lets its
 holder see it. For a website, `origin` is one of your declared widget
 domains; for a mobile app, pass `native=True` instead.
 
+## `client.payouts`
+
+Send gourdes to MonCash and NatCash accounts. Use it as `client.payouts`.
+
+Needs an active Treasury account, a funded payout wallet, and a LIVE key that you
+authorized for Payouts in the dashboard. There is no test mode.
+Responses are not wrapped in `data`.
+
+#### `client.payouts.get_balance()`
+
+Read your Treasury and payout wallet balances, fees, minimums and daily limit.
+
+#### `client.payouts.authorize_payout(amount, network, receiver, reference, description=None)`
+
+Step 1: get the exact cost and a token valid for 5 minutes. Debits nothing.
+
+`amount` is what the receiver gets, in HTG. `receiver` is a Haitian mobile
+number of that `network` ("moncash" or "natcash"). `reference` (letters,
+digits, ".", "_", "-") can be used only once, even if the payout fails: use
+one per business operation, so that nobody is paid twice.
+
+#### `client.payouts.send_payout(authorization_token)`
+
+Step 2: DEBITS your payout wallet (amount + fee) and sends the money.
+
+After a timeout, send the SAME token again: you get the same payout, with
+`duplicate` set to True. The result is not final yet: wait for the
+`payout.completed` or `payout.failed` webhook, or call `get_payout()`.
+
+#### `client.payouts.get_payout(payout_id)`
+
+Read a payout (`PAY_...`). While it is `processing` or `pending`, never create
+another one for the same operation. If it is `failed`, the amount and the fee
+go back to your wallet: see `failure_code` and `retryable`.
+
+#### `client.payouts.get_payout_by_reference(reference)`
+
+Read a payout by your own reference, for example after a network error.
+
+#### `client.payouts.list_payouts(status=None, per_page=None)`
+
+List your payouts, up to 100 per page.
+
 ## Functions
 
 Import them from `tranzakht`.
@@ -368,6 +429,8 @@ True only if the payment is completed AND is the one you expect.
 `payment` is the result of `get_payment()`, or the `data` of a verified event.
 `amount` and `currency` are what Tranzak said it would charge when you created
 the payment: a USD price paid with MonCash or NatCash is charged in HTG.
+
+A completed payout is always refused: it is money sent, not received.
 
 ## Exceptions
 

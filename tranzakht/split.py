@@ -7,6 +7,7 @@ from ._validation import (
     check_amount,
     check_currency,
     check_integer,
+    check_mobile,
     check_text,
     idempotency_headers,
     is_secure_url,
@@ -23,7 +24,6 @@ class Split(Resource):
     Marketplaces: one payment shared between sellers. Use it as `client.split`.
 
     Unlike the gateway, successful responses are NOT wrapped in `data`.
-    Refunds are not exposed: the API has no refund route yet (checked 2026-12-23).
     """
 
     def create_connect_session(self, return_url: str, external_ref: Optional[str] = None) -> Dict[str, Any]:
@@ -129,3 +129,49 @@ class Split(Resource):
     def get_payment(self, payment_id: str) -> Dict[str, Any]:
         """Read a split payment (`spo_...`). Its success status is `paid`."""
         return self._request("GET", f"/payments/{path_segment(payment_id, 'payment_id')}")
+
+    def create_refund(
+        self,
+        payment_id: str,
+        *,
+        idempotency_key: str,
+        amount: Optional[Number] = None,
+        seller_id: Optional[str] = None,
+        receiver: Optional[str] = None,
+        reason: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Ask Tranzak to refund a split payment, while its shares are still pending.
+        Without `amount`, refunds everything that can still be refunded (never the fee).
+
+        `idempotency_key` is mandatory: after a timeout, retry with the SAME key to
+        never refund twice. `seller_id` takes the money from one seller only; it is
+        required for a partial refund of a payment with several sellers. `receiver`,
+        the customer's mobile number, is required for NatCash. MonCash and NatCash
+        amounts are whole gourdes.
+
+        A live refund is not instant: wait for the `refund.succeeded`, `refund.failed`
+        or `refund.canceled` webhook, or call `get_refund()`.
+        """
+        errors: Dict[str, Any] = {}
+        check_text(errors, "payment_id", payment_id, 255, required=True)
+        payload: Dict[str, Any] = {"payment_id": payment_id}
+        if amount is not None:
+            value = check_amount(errors, "amount", amount)
+            if value is not None:
+                payload["amount"] = json_number(value)
+        if seller_id is not None:
+            check_text(errors, "seller_id", seller_id, 255, required=True)
+            payload["seller_id"] = seller_id
+        if receiver is not None:
+            payload["receiver"] = check_mobile(errors, "receiver", receiver)
+        check_text(errors, "reason", reason, 500)
+        raise_if(errors, "Invalid split refund request.")
+        if reason is not None:
+            payload["reason"] = reason
+        headers = idempotency_headers(idempotency_key, required=True)
+        return self._request("POST", "/refunds", json_body=payload, headers=headers)
+
+    def get_refund(self, refund_id: str) -> Dict[str, Any]:
+        """Read a refund (`rfd_...`): `pending`, `succeeded`, `failed` or `canceled`."""
+        return self._request("GET", f"/refunds/{path_segment(refund_id, 'refund_id')}")

@@ -1,7 +1,7 @@
 # Guide d'intégration de TranzakHT
 
 Ce guide vous mène d'un projet vide à des paiements réels, sans double paiement et sans
-commande livrée par erreur. Suivez les étapes dans l'ordre ; les sections 9 à 12 ne
+commande livrée par erreur. Suivez les étapes dans l'ordre ; les sections 9 à 13 ne
 concernent que certains projets.
 
 1. [Avant de commencer](#1-avant-de-commencer)
@@ -16,9 +16,10 @@ concernent que certains projets.
 10. [QR code et remboursements (Tranzak Pay)](#10-qr-code-et-remboursements-tranzak-pay)
 11. [Marketplace (Split)](#11-marketplace-split)
 12. [Cartes virtuelles USD (Cards)](#12-cartes-virtuelles-usd-cards)
-13. [Passer en production](#13-passer-en-production)
-14. [Dépannage](#14-dépannage)
-15. [Migrer depuis la version 0.2](#15-migrer-depuis-la-version-02)
+13. [Envoyer de l'argent (Payouts)](#13-envoyer-de-largent-payouts)
+14. [Passer en production](#14-passer-en-production)
+15. [Dépannage](#15-dépannage)
+16. [Migrer depuis la version 0.2](#16-migrer-depuis-la-version-02)
 
 ## 1. Avant de commencer
 
@@ -555,8 +556,15 @@ refund = client.tranzak_pay.refund_payment(
 ```
 
 Si l'appel échoue sans réponse claire, recommencez avec **la même clé** : le client ne sera
-jamais remboursé deux fois. Il n'y a pas d'endpoint pour rembourser un paiement MonCash ou
-NatCash : voyez avec Tranzak.
+jamais remboursé deux fois.
+
+**Quel remboursement pour quel paiement ?**
+
+| Paiement | Remboursement |
+|---|---|
+| QR code (Tranzak Pay) | `client.tranzak_pay.refund_payment` |
+| Marketplace (Split) | `client.split.create_refund`, voir la [section 11](#11-marketplace-split) |
+| MonCash, NatCash ou carte ordinaire | Aucune route dans l'API : voyez avec Tranzak |
 
 ## 11. Marketplace (Split)
 
@@ -587,7 +595,25 @@ payment["checkout_url"]                     # y envoyer le client
 Livrez sur le webhook `split.payment.completed`, seulement si
 `event["environment"] == "live"` en production. Vérifiez ensuite avec
 `client.split.get_payment(...)` que le statut est `paid`. Contrairement au reste de l'API,
-ces réponses n'ont pas de clé `data`. L'API ne propose pas encore de remboursement Split.
+ces réponses n'ont pas de clé `data`.
+
+**Rembourser**, tant que les parts des vendeurs sont encore en attente :
+
+```python
+refund = client.split.create_refund(
+    payment["id"],
+    seller_id="sel_marie",                  # obligatoire si partiel avec plusieurs vendeurs
+    amount=500,                             # sans amount : tout ce qui est remboursable
+    receiver="50937000000",                 # numéro du client, obligatoire pour NatCash
+    idempotency_key="CMD-1046-remb-1",      # la même si vous réessayez
+)
+client.split.get_refund(refund["id"])["status"]
+```
+
+En réel, le remboursement n'est pas immédiat : il est `pending`, puis `succeeded`, `failed`
+ou `canceled`. Les webhooks `refund.succeeded`, `refund.failed` et `refund.canceled`
+donnent le résultat. Les frais Tranzak ne sont jamais remboursés, et les montants MonCash
+et NatCash sont en gourdes entières.
 
 ## 12. Cartes virtuelles USD (Cards)
 
@@ -613,7 +639,69 @@ card = client.cards.create_card(quote["authorization"]["authorization_token"])
 Le numéro complet n'est jamais renvoyé par l'API : il s'affiche dans le widget Tranzak.
 Avant `create_widget_session`, **vérifiez que l'utilisateur connecté possède la carte**.
 
-## 13. Passer en production
+## 13. Envoyer de l'argent (Payouts)
+
+Pour payer un client, un fournisseur ou un employé sur son compte MonCash ou NatCash.
+
+> **Pas de mode test.** `send_payout` envoie de l'argent réel, qu'on ne peut pas rappeler.
+
+Dans le tableau de bord, il faut d'abord :
+
+1. un compte **Treasury** activé par Tranzak ;
+2. un portefeuille MonCash ou NatCash approvisionné (**Payouts → Fund from Treasury**) ;
+3. une clé `tk_live_` autorisée (**Payouts → Security → Authorize**).
+
+Enregistrez toujours la référence dans votre base **avant** l'envoi. Une référence ne sert
+qu'une fois : c'est elle qui empêche de payer deux fois la même personne.
+
+```python
+from tranzakht import NetworkError
+
+balance = client.payouts.get_balance()
+print(balance["wallets"], balance["fees"], balance["minimums"], balance["remaining_today"])
+
+# Étape 1 : prix exact, rien n'est débité. Le jeton est valable 5 minutes
+quote = client.payouts.authorize_payout(
+    1000, "moncash", "50937000000", reference="SALAIRE-2026-10-001", description="Salaire octobre"
+)["authorization"]
+print(quote["total_debited"])               # montant + frais
+
+# Étape 2 : l'argent part
+try:
+    payout = client.payouts.send_payout(quote["authorization_token"])["payout"]
+except NetworkError:
+    # Le MÊME jeton renvoie le même envoi : le portefeuille n'est débité qu'une fois
+    payout = client.payouts.send_payout(quote["authorization_token"])["payout"]
+print(payout["payout_id"], payout["status"])
+```
+
+| Statut | Que faire |
+|---|---|
+| `processing`, `pending` | Attendre. **Ne créez jamais un autre envoi** pour la même opération. |
+| `completed` | L'argent est arrivé. |
+| `failed` | Montant et frais sont rendus à votre portefeuille. Lisez `failure_code` ; si `retryable` est vrai, recommencez avec une **nouvelle** référence. |
+
+Le résultat arrive par les webhooks `payout.completed` et `payout.failed`, à la même
+adresse que les paiements. Traitez-les à part, car ils n'ont pas de `transaction_id` :
+
+```python
+if event["event"] in ("payout.completed", "payout.failed"):
+    result = event["data"]
+    print(result["payout_id"], result["reference"], result["status"], result.get("failure_code"))
+```
+
+Sans webhook, ou si vous ne savez pas si un envoi est parti, demandez à Tranzak :
+
+```python
+payout = client.payouts.get_payout_by_reference("SALAIRE-2026-10-001")
+```
+
+Erreurs fréquentes : `live_key_required` et `payouts_not_enabled_for_key` (403),
+`insufficient_wallet_balance` (402), `authorization_expired` (410, refaites l'étape 1),
+`reference_already_used` (409, cet envoi existe déjà), `receiver_network_mismatch` (422, le
+numéro est de l'autre réseau).
+
+## 14. Passer en production
 
 - [ ] Identité vérifiée par Tranzak, puis clé `tk_live_` placée dans l'environnement du serveur.
 - [ ] Un **Website séparé** pour la production, avec sa propre clé et son propre secret. Un
@@ -625,7 +713,7 @@ Avant `create_widget_session`, **vérifiez que l'utilisateur connecté possède 
 
 Le code ne change pas : seule la clé change.
 
-## 14. Dépannage
+## 15. Dépannage
 
 | Symptôme | Cause probable |
 |---|---|
@@ -641,7 +729,7 @@ Le code ne change pas : seule la clé change.
 | `ValueError: api_key contains spaces...` | Un espace ou un retour à la ligne s'est glissé dans la variable. |
 | « Unexpected redirect » | `base_url` est fausse. La valeur par défaut convient. |
 
-## 15. Migrer depuis la version 0.2
+## 16. Migrer depuis la version 0.2
 
 - Python 3.10 et `requests` 2.33 sont les minimums.
 - `customer_name` est obligatoire dans `create_payment`.

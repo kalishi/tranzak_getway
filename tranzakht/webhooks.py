@@ -124,9 +124,11 @@ def is_payment_confirmed(
     `payment` is the result of `get_payment()`, or the `data` of a verified event.
     `amount` and `currency` are what Tranzak said it would charge when you created
     the payment: a USD price paid with MonCash or NatCash is charged in HTG.
+
+    A completed payout is always refused: it is money sent, not received.
     """
     data = payment.get("data", payment) if isinstance(payment, dict) else None
-    if not isinstance(data, dict) or data.get("status") != "completed":
+    if not isinstance(data, dict) or data.get("status") != "completed" or "payout_id" in data:
         return False
     try:
         same_amount = Decimal(str(data.get("amount"))) == Decimal(str(amount))

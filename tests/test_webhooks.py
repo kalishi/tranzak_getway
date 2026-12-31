@@ -140,6 +140,8 @@ class TestWebhooks(unittest.TestCase):
             {"amount": "NaN"}, {"currency": "USD"}, {"reference": "B"}, {"reference": None},
         ):
             self.assertFalse(is_payment_confirmed({**data, **change}, **expected), change)
+        # A payout webhook looks the same, but it is money that LEFT the account.
+        self.assertFalse(is_payment_confirmed({**data, "payout_id": "PAY_1"}, **expected))
         for payment in (None, [], {}, {"data": None}):
             self.assertFalse(is_payment_confirmed(payment, **expected))
 

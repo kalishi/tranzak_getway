@@ -17,6 +17,7 @@ _CENT = Decimal("0.01")
 _FLOAT_NOISE = Decimal("0.000001")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9._:\-]+")
+_MOBILE = re.compile(r"(?:509)?([0-9]{8})")
 
 
 def one_of(values: Any) -> str:
@@ -103,6 +104,15 @@ def check_integer(
 def check_choice(errors: Dict[str, Any], field: str, value: Any, choices: Any) -> None:
     if value is not None and (not isinstance(value, str) or value not in choices):
         errors[field] = [f"{field} {one_of(choices)}"]
+
+
+def check_mobile(errors: Dict[str, Any], field: str, value: Any) -> Optional[str]:
+    """Return a Haitian mobile number as 509XXXXXXXX. Money sent to a wrong one may be lost."""
+    match = _MOBILE.fullmatch(re.sub(r"[ +\-]", "", value)) if isinstance(value, str) else None
+    if match is None:
+        errors[field] = [f"{field} must be a Haitian mobile number: 8 digits, with or without 509."]
+        return None
+    return f"509{match.group(1)}"
 
 
 def date_param(errors: Dict[str, Any], field: str, value: Any) -> Optional[str]:

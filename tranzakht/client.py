@@ -18,6 +18,7 @@ from ._validation import (
 )
 from .cards import Cards
 from .exceptions import TranzakError
+from .payouts import Payouts
 from .split import Split
 from .tranzak_pay import TranzakPay
 
@@ -45,8 +46,9 @@ class TranzakClient:
 
     Attributes:
         tranzak_pay: Card payments by QR code, with refunds.
-        split: Marketplaces, one payment shared between sellers.
+        split: Marketplaces, one payment shared between sellers, with refunds.
         cards: Virtual USD cards (live keys only).
+        payouts: Send gourdes to MonCash and NatCash accounts (live keys only).
     """
 
     def __init__(self, api_key: str, base_url: str = BASE_URL, timeout: float = 15):
@@ -54,6 +56,7 @@ class TranzakClient:
         self.tranzak_pay = TranzakPay(self._transport, f"{self._transport.base_url}/tranzak-pay")
         self.split = Split(self._transport, f"{self._transport.origin}/api/split/v1")
         self.cards = Cards(self._transport, f"{self._transport.origin}/api/cards/v1")
+        self.payouts = Payouts(self._transport, f"{self._transport.origin}/api/treasury/v1")
 
     def __repr__(self) -> str:
         mode = "test" if self.is_test_mode else "live"

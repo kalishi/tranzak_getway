@@ -5,6 +5,7 @@ import pathlib
 
 import tranzakht
 from tranzakht.cards import Cards
+from tranzakht.payouts import Payouts
 from tranzakht.split import Split
 from tranzakht.tranzak_pay import TranzakPay
 
@@ -14,6 +15,7 @@ CLASSES = [
     ("client.tranzak_pay", TranzakPay),
     ("client.split", Split),
     ("client.cards", Cards),
+    ("client.payouts", Payouts),
 ]
 FUNCTIONS = ["construct_event", "verify_webhook_signature", "parse_return_url", "verify_return_url",
              "is_payment_confirmed"]

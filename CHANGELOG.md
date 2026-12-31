@@ -33,8 +33,9 @@ Aligned with the Tranzak documentation as of December 2026 (https://docs.tranzak
 - `list_payment_methods`, `get_exchange_rate`, `health`, `list_events`, `iter_events`,
   `iter_payments`, and a `page` argument on `list_payments`.
 - `client.tranzak_pay`: QR code payments, quotes, cancellations and refunds.
-- `client.split`: marketplace sellers and shared payments.
+- `client.split`: marketplace sellers, shared payments and their refunds.
 - `client.cards`: virtual USD cards, persons, recharges and widget sessions.
+- `client.payouts`: send gourdes to MonCash and NatCash accounts.
 - `parse_return_url` and `is_payment_confirmed`.
 - `PermissionDeniedError` (403), `ConflictError` (409), `SignatureVerificationError`;
   `code` and `retry_after` on every exception.

@@ -2,7 +2,7 @@
 
 A small Python SDK for the [Tranzak](https://docs.tranzak.co) payment gateway
 (Haiti): MonCash, NatCash, Visa/Mastercard, QR code payments, marketplaces and
-virtual cards. It is a plain interface over the API, with no business logic.
+virtual cards, refunds and payouts. It is a plain interface over the API, with no business logic.
 
 This is an unofficial package. It is not related to the Cameroonian company of the
 same name (`tranzak.me`).
@@ -179,7 +179,16 @@ payment = client.split.create_payment(
 
 Deliver on the `split.payment.completed` webhook, and only if
 `event["environment"] == "live"`. Also: `get_payment`, `list_sellers`, `iter_sellers`,
-`get_seller`. Refunds are not available yet on the API side.
+`get_seller`.
+
+Refund a split payment while its shares are still pending. `receiver` is required for NatCash:
+
+```python
+refund = client.split.create_refund(
+    payment["id"], seller_id=seller_id, amount=500, idempotency_key="ORDER-12345-refund-1"
+)
+client.split.get_refund(refund["id"])["status"]  # pending, succeeded, failed or canceled
+```
 
 ## Cards (virtual USD cards)
 
@@ -196,6 +205,37 @@ Also: `get_balance`, `create_person`, `update_person`, `request_card`, `list_car
 `authorize_recharge`, `recharge_card`, `create_widget_session`, and more in the
 [reference](https://github.com/kalishi/tranzak_getway/blob/main/docs/reference.md#clientcards). Before creating a widget
 session, check that the logged-in user owns the card.
+
+## Payouts (send money)
+
+Send gourdes to a MonCash or NatCash account. You need an active Treasury account, a
+funded payout wallet, and a live key authorized in the dashboard (**Payouts → Security**).
+**There is no test mode: `send_payout` sends real money.**
+
+```python
+quote = client.payouts.authorize_payout(
+    1000, "moncash", "50937000000", reference="PAYROLL-2026-10-001"
+)["authorization"]                      # debits nothing; valid for 5 minutes
+quote["total_debited"]                  # amount + fee
+
+payout = client.payouts.send_payout(quote["authorization_token"])["payout"]  # sends the money
+client.payouts.get_payout(payout["payout_id"])["payout"]["status"]
+```
+
+- After a `NetworkError`, send the **same token** again: the money leaves only once.
+- `processing` and `pending` are not failures. Never create another payout meanwhile.
+- The end is announced by the `payout.completed` or `payout.failed` webhook. A failed
+  payout is returned to your wallet; try again with a new `reference`.
+
+Also: `get_balance`, `get_payout_by_reference`, `list_payouts`.
+
+## Which refund?
+
+| Payment | Refund |
+|---|---|
+| Tranzak Pay (QR code) | `client.tranzak_pay.refund_payment` |
+| Split | `client.split.create_refund` |
+| Ordinary MonCash, NatCash or card payment | No refund route in the Tranzak API |
 
 ## Recurring payments (`lakaypay_card`)
 

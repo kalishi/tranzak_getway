@@ -14,6 +14,9 @@ If a key or webhook secret is committed or shared accidentally, rotate it in the
 - Process each webhook event once: signatures have no expiry, so a captured event can be replayed.
 - Use separate websites, keys and webhook secrets for tests and production.
 - Send an idempotency key whenever a method accepts one.
+- Payouts send real money that you cannot call back. Authorize a separate key for them,
+  never let a visitor choose the amount or the receiver without a check on your side, and
+  read `get_payout_by_reference()` before you ever pay again.
 - `TranzakError.response` can contain customer data: do not log it as is.
 
 ## Supported Versions

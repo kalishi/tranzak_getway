@@ -269,6 +269,7 @@ class TestRoutes(ServerTestCase):
 
     def test_routes(self):
         c, pay, split, cards = self.client, self.client.tranzak_pay, self.client.split, self.client.cards
+        payouts, t = self.client.payouts, "/api/treasury/v1"
         marie = ("Marie", "Joseph", "1995-04-12", "marie@example.com", "+50937123456", "national_id")
         person = {
             "first_name": "Marie", "last_name": "Joseph", "date_of_birth": "1995-04-12",
@@ -297,6 +298,21 @@ class TestRoutes(ServerTestCase):
             (lambda: split.list_sellers(2), "GET", f"{s}/sellers", {"page": "2"}, None),
             (lambda: split.get_seller("sel_1"), "GET", f"{s}/sellers/sel_1", {}, None),
             (lambda: split.get_payment("spo_1"), "GET", f"{s}/payments/spo_1", {}, None),
+            (lambda: split.get_refund("rfd_1"), "GET", f"{s}/refunds/rfd_1", {}, None),
+            (lambda: payouts.get_balance(), "GET", f"{t}/balance", {}, None),
+            (lambda: payouts.authorize_payout(1000, "moncash", "+509 3700-0000", "PAY-1", "October"), "POST",
+             f"{t}/payouts/authorize", {},
+             {"amount": 1000, "network": "moncash", "receiver": "50937000000", "reference": "PAY-1",
+              "description": "October"}),
+            (lambda: payouts.authorize_payout(Decimal("25.50"), "natcash", "32000000", "PAY-2"), "POST",
+             f"{t}/payouts/authorize", {},
+             {"amount": 25.5, "network": "natcash", "receiver": "50932000000", "reference": "PAY-2"}),
+            (lambda: payouts.send_payout("ptk_1"), "POST", f"{t}/payouts", {}, {"authorization_token": "ptk_1"}),
+            (lambda: payouts.get_payout("PAY_1"), "GET", f"{t}/payouts/PAY_1", {}, None),
+            (lambda: payouts.get_payout_by_reference("PAY-1"), "GET", f"{t}/payouts/reference/PAY-1", {}, None),
+            (lambda: payouts.list_payouts(), "GET", f"{t}/payouts", {}, None),
+            (lambda: payouts.list_payouts("completed", 50), "GET", f"{t}/payouts",
+             {"status": "completed", "per_page": "50"}, None),
             (lambda: cards.get_balance(), "GET", f"{k}/balance", {}, None),
             (lambda: cards.create_person(*marie, "u1"), "POST", f"{k}/persons", {}, {**person, "reference": "u1"}),
             (lambda: cards.list_persons(), "GET", f"{k}/persons", {}, None),
@@ -385,6 +401,71 @@ class TestResources(ServerTestCase):
         self.reply(200, {"data": [{"seller_id": "a"}], "has_more": True})
         self.reply(200, {"data": [{"seller_id": "b"}], "has_more": False})
         self.assertEqual([seller["seller_id"] for seller in self.client.split.iter_sellers()], ["a", "b"])
+
+    def test_split_refund(self):
+        split = self.client.split
+        with self.assertRaises(TypeError):
+            split.create_refund("spo_1")
+        bad = [
+            {"idempotency_key": None}, {"idempotency_key": ""}, {"amount": 0}, {"amount": "5"},
+            {"amount": float("nan")}, {"seller_id": ""}, {"receiver": "3700"}, {"receiver": ""}, {"reason": "x" * 501},
+        ]
+        for change in bad:
+            with self.subTest(change), self.assertRaises(ValidationError):
+                split.create_refund("spo_1", **{"idempotency_key": "r-1", **change})
+        with self.assertRaises(ValidationError):
+            split.create_refund("", idempotency_key="r-1")
+        self.assertEqual(self.server.requests, [])
+
+        split.create_refund("spo_1", idempotency_key="r-1")
+        self.assertEqual(self.last["path"], "/api/split/v1/refunds")
+        self.assertEqual(self.last["headers"]["Idempotency-Key"], "r-1")
+        self.assertEqual(self.last["json"], {"payment_id": "spo_1"})
+        split.create_refund(
+            "spo_1", idempotency_key="r-2", amount=500, seller_id="sel_a", receiver="37 00 00 00", reason="Returned"
+        )
+        self.assertEqual(
+            self.last["json"],
+            {"payment_id": "spo_1", "amount": 500, "seller_id": "sel_a", "receiver": "50937000000",
+             "reason": "Returned"},
+        )
+
+    def test_payout_validation(self):
+        payouts = self.client.payouts
+        good = {"amount": 1000, "network": "moncash", "receiver": "50937000000", "reference": "PAY-1"}
+        bad = [
+            {"amount": 0}, {"amount": -5}, {"amount": "1000"}, {"amount": 10.005}, {"amount": True},
+            {"network": "card"}, {"network": None}, {"receiver": "3700000"}, {"receiver": "15093700000"},
+            {"receiver": 50937000000}, {"receiver": None}, {"receiver": "50937000000\n"},
+            {"receiver": "\u0663\u0667000000"}, {"reference": ""}, {"reference": "a b"}, {"reference": "x" * 101},
+            {"reference": None}, {"description": "x" * 101},
+        ]
+        for change in bad:
+            with self.subTest(change), self.assertRaises(ValidationError):
+                payouts.authorize_payout(**{**good, **change})
+        for call in (
+            lambda: payouts.send_payout(""), lambda: payouts.send_payout(None), lambda: payouts.get_payout(".."),
+            lambda: payouts.list_payouts("paid"), lambda: payouts.list_payouts(per_page=101),
+        ):
+            with self.assertRaises(ValidationError):
+                call()
+        self.assertEqual(self.server.requests, [])
+
+    def test_payout_errors_keep_the_api_code(self):
+        for status, code, error in (
+            (402, "insufficient_wallet_balance", TranzakError),
+            (403, "live_key_required", PermissionDeniedError),
+            (409, "reference_already_used", ConflictError),
+            (410, "authorization_expired", TranzakError),
+            (422, "daily_limit_exceeded", ValidationError),
+            (503, "payouts_paused", ServerError),
+        ):
+            with self.subTest(code):
+                self.reply(status, {"success": False, "error": code, "message": "No"})
+                with self.assertRaises(error) as caught:
+                    self.client.payouts.send_payout("ptk_secret")
+                self.assertEqual((caught.exception.code, caught.exception.status_code), (code, status))
+                self.assertNotIn("ptk_secret", str(caught.exception))
 
     def test_cards_validation(self):
         cards = self.client.cards
